@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tetris - El Kontrolü</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #0f1220; color: #e8eaf6;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; align-items: center; justify-content: center; padding: 12px;
+  }
+  .game { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; justify-content: center; }
+  .board-wrap { position: relative; }
+  canvas#board { background: #171b30; border: 3px solid #2d3356; border-radius: 8px; display: block; max-width: 100%; height: auto; }
+  .side { display: flex; flex-direction: column; gap: 10px; width: 210px; }
+  .panel { background: #171b30; border: 2px solid #2d3356; border-radius: 8px; padding: 10px; text-align: center; }
+  .panel h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: 2px; color: #8f97c9; font-weight: 600; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .stats .val { font-size: 20px; font-weight: 700; }
+  canvas#next { display: block; margin: 0 auto; }
+  #overlay {
+    position: absolute; inset: 0; background: rgba(10, 12, 24, .85); border-radius: 8px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 16px;
+  }
+  #overlay h1 { margin: 0; font-size: 32px; letter-spacing: 4px; }
+  #overlay p { margin: 0; color: #a6add8; font-size: 14px; line-height: 1.5; }
+  button { background: #5b6cff; color: #fff; border: 0; border-radius: 8px; padding: 10px 20px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button:hover { background: #7482ff; }
+  button:disabled { background: #3a3f66; cursor: default; }
+  .cam { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #0b0d18; border-radius: 6px; overflow: hidden; }
+  .cam video, .cam canvas { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); object-fit: cover; }
+  #gesture { margin-top: 8px; font-size: 13px; font-weight: 600; min-height: 18px; color: #4ade80; }
+  .help { font-size: 12px; line-height: 1.7; color: #a6add8; text-align: left; }
+  .help b { color: #e8eaf6; }
+</style>
+</head>
+<body>
+<div class="game">
+  <div class="board-wrap">
+    <canvas id="board" width="300" height="600"></canvas>
+    <div id="overlay">
+      <h1 id="ovTitle">TETRİS</h1>
+      <p id="ovText">Önce sağdaki "Kamerayı Aç" butonuna bas, sonra oyunu başlat.<br>(Klavye de çalışır: ← → ↑ ↓ Boşluk)</p>
+      <button id="startBtn">Başla</button>
+    </div>
+  </div>
+
+  <div class="side">
+    <div class="panel">
+      <h3>KAMERA</h3>
+      <div class="cam">
+        <video id="video" playsinline muted></video>
+        <canvas id="overlayCam" width="640" height="480"></canvas>
+      </div>
+      <div id="gesture">Kamera kapalı</div>
+      <button id="camBtn" style="margin-top:8px;width:100%">Kamerayı Aç</button>
+    </div>
+    <div class="panel"><h3>SIRADAKİ</h3><canvas id="next" width="120" height="80"></canvas></div>
+    <div class="panel stats">
+      <div><h3>SKOR</h3><div class="val" id="score">0</div></div>
+      <div><h3>SEVİYE</h3><div class="val" id="level">1</div></div>
+      <div><h3>SATIR</h3><div class="val" id="lines">0</div></div>
+    </div>
+    <div class="panel help">
+      <b>✋ El sağa/sola</b> → parça takip eder<br>
+      <b>👌 Parmak kıstırma</b> (baş + işaret) → döndür<br>
+      <b>✊ Yumruk</b> → anında bırak<br>
+      <b>⬇ El ekranın altında</b> → hızlı düşür<br>
+      <kbd>P</kbd> duraklat
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<script>
+(() => {
+  /* ===================== TETRİS ===================== */
+  const COLS = 10, ROWS = 20, S = 30;
+  const canvas = document.getElementById('board');
+  const ctx = canvas.getContext('2d');
+  const nextCanvas = document.getElementById('next');
+  const nctx = nextCanvas.getContext('2d');
+  const el = id => document.getElementById(id);
+  const overlay = el('overlay');
+
+  const SHAPES = {
+    I: [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
+    J: [[1,0,0],[1,1,1],[0,0,0]],
+    L: [[0,0,1],[1,1,1],[0,0,0]],
+    O: [[1,1],[1,1]],
+    S: [[0,1,1],[1,1,0],[0,0,0]],
+    T: [[0,1,0],[1,1,1],[0,0,0]],
+    Z: [[1,1,0],[0,1,1],[0,0,0]]
+  };
+  const COLORS = { I:'#22d3ee', J:'#3b82f6', L:'#fb923c', O:'#facc15', S:'#4ade80', T:'#c084fc', Z:'#f87171' };
+
+  let board, piece, nextType, bag, score, level, lines;
+  let dropCounter = 0, lastTime = 0, running = false, paused = false, over = false;
+
+  const newBoard = () => Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+
+  function takeType() {
+    if (!bag || !bag.length) {
+      bag = Object.keys(SHAPES);
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [bag[i], bag[j]] = [bag[j], bag[i]];
+      }
+    }
+    return bag.pop();
+  }
+
+  function makePiece(type) {
+    const m = SHAPES[type].map(r => r.slice());
+    return { type, m, x: Math.floor((COLS - m[0].length) / 2), y: type === 'I' ? -1 : 0 };
+  }
+
+  function collides(m, px, py) {
+    for (let y = 0; y < m.length; y++)
+      for (let x = 0; x < m[y].length; x++) {
+        if (!m[y][x]) continue;
+        const nx = px + x, ny = py + y;
+        if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+        if (ny >= 0 && board[ny][nx]) return true;
+      }
+    return false;
+  }
+
+  const rotCW = m => m[0].map((_, i) => m.map(r => r[i]).reverse());
+  const rotCCW = m => m[0].map((_, i) => m.map(r => r[r.length - 1 - i]));
+
+  function rotate(dir) {
+    if (piece.type === 'O') return;
+    const nm = dir > 0 ? rotCW(piece.m) : rotCCW(piece.m);
+    for (const dx of [0, -1, 1, -2, 2]) {
+      if (!collides(nm, piece.x + dx, piece.y)) { piece.m = nm; piece.x += dx; return; }
+    }
+  }
+
+  function move(dx) { if (!collides(piece.m, piece.x + dx, piece.y)) { piece.x += dx; return true; } return false; }
+
+  function softDrop() {
+    if (!collides(piece.m, piece.x, piece.y + 1)) { piece.y++; score += 1; dropCounter = 0; }
+    else lockPiece();
+    updateUI();
+  }
+
+  function hardDrop() {
+    let d = 0;
+    while (!collides(piece.m, piece.x, piece.y + 1)) { piece.y++; d++; }
+    score += d * 2;
+    lockPiece();
+    updateUI();
+  }
+
+  function lockPiece() {
+    piece.m.forEach((row, y) => row.forEach((v, x) => {
+      if (v && piece.y + y >= 0) board[piece.y + y][piece.x + x] = piece.type;
+    }));
+    clearLines();
+    spawn();
+  }
+
+  function clearLines() {
+    let cleared = 0;
+    for (let y = ROWS - 1; y >= 0; y--) {
+      if (board[y].every(c => c)) {
+        board.splice(y, 1);
+        board.unshift(Array(COLS).fill(null));
+        cleared++; y++;
+      }
+    }
+    if (cleared) {
+      score += [0, 100, 300, 500, 800][cleared] * level;
+      lines += cleared;
+      level = Math.floor(lines / 10) + 1;
+    }
+  }
+
+  function spawn() {
+    piece = makePiece(nextType);
+    nextType = takeType();
+    drawNext();
+    if (collides(piece.m, piece.x, piece.y)) gameOver();
+  }
+
+  const speed = () => Math.max(90, 1000 - (level - 1) * 85);
+
+  function updateUI() {
+    el('score').textContent = score;
+    el('level').textContent = level;
+    el('lines').textContent = lines;
+  }
+
+  function drawBlock(c, x, y, color, size = S, alpha = 1) {
+    c.globalAlpha = alpha;
+    c.fillStyle = color;
+    c.fillRect(x * size + 1, y * size + 1, size - 2, size - 2);
+    c.fillStyle = 'rgba(255,255,255,.28)';
+    c.fillRect(x * size + 1, y * size + 1, size - 2, 4);
+    c.fillStyle = 'rgba(0,0,0,.22)';
+    c.fillRect(x * size + 1, y * size + size - 5, size - 2, 4);
+    c.globalAlpha = 1;
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = 'rgba(255,255,255,.04)';
+    for (let x = 1; x < COLS; x++) { ctx.beginPath(); ctx.moveTo(x * S, 0); ctx.lineTo(x * S, ROWS * S); ctx.stroke(); }
+    for (let y = 1; y < ROWS; y++) { ctx.beginPath(); ctx.moveTo(0, y * S); ctx.lineTo(COLS * S, y * S); ctx.stroke(); }
+
+    for (let y = 0; y < ROWS; y++)
+      for (let x = 0; x < COLS; x++)
+        if (board[y][x]) drawBlock(ctx, x, y, COLORS[board[y][x]]);
+
+    if (piece && !over) {
+      let gy = piece.y;
+      while (!collides(piece.m, piece.x, gy + 1)) gy++;
+      piece.m.forEach((row, y) => row.forEach((v, x) => {
+        if (v && gy + y >= 0) drawBlock(ctx, piece.x + x, gy + y, COLORS[piece.type], S, 0.22);
+      }));
+      piece.m.forEach((row, y) => row.forEach((v, x) => {
+        if (v && piece.y + y >= 0) drawBlock(ctx, piece.x + x, piece.y + y, COLORS[piece.type]);
+      }));
+    }
+  }
+
+  function drawNext() {
+    nctx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
+    const m = SHAPES[nextType], size = 20;
+    const rows = m.map((r, y) => r.some(v => v) ? y : -1).filter(y => y >= 0);
+    const cols = m[0].map((_, x) => m.some(r => r[x]) ? x : -1).filter(x => x >= 0);
+    const w = (Math.max(...cols) - Math.min(...cols) + 1) * size;
+    const h = (Math.max(...rows) - Math.min(...rows) + 1) * size;
+    const ox = (nextCanvas.width - w) / 2 / size - Math.min(...cols);
+    const oy = (nextCanvas.height - h) / 2 / size - Math.min(...rows);
+    m.forEach((row, y) => row.forEach((v, x) => { if (v) drawBlock(nctx, x + ox, y + oy, COLORS[nextType], size); }));
+  }
+
+  function loop(t = 0) {
+    if (!running) return;
+    const dt = t - lastTime; lastTime = t;
+    if (!paused && !over) {
+      dropCounter += dt;
+      if (dropCounter > speed()) {
+        dropCounter = 0;
+        if (!collides(piece.m, piece.x, piece.y + 1)) piece.y++;
+        else lockPiece();
+        updateUI();
+      }
+    }
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function showOverlay(title, text, btn) {
+    el('ovTitle').textContent = title;
+    el('ovText').innerHTML = text;
+    el('startBtn').textContent = btn;
+    overlay.style.display = 'flex';
+  }
+
+  function start() {
+    board = newBoard(); bag = []; score = 0; level = 1; lines = 0;
+    over = false; paused = false; dropCounter = 0;
+    nextType = takeType();
+    overlay.style.display = 'none';
+    updateUI();
+    spawn();
+    if (!running) { running = true; lastTime = performance.now(); requestAnimationFrame(loop); }
+    else lastTime = performance.now();
+  }
+
+  function gameOver() {
+    over = true;
+    showOverlay('OYUN BİTTİ', 'Skorun: ' + score, 'Tekrar Oyna');
+  }
+
+  function togglePause() {
+    if (!running || over) return;
+    paused = !paused;
+    if (paused) showOverlay('DURAKLADI', 'Devam etmek için P tuşuna bas', 'Devam Et');
+    else { overlay.style.display = 'none'; lastTime = performance.now(); }
+  }
+
+  el('startBtn').addEventListener('click', () => { if (paused) togglePause(); else start(); });
+
+  document.addEventListener('keydown', e => {
+    if (e.code === 'Enter' && (!running || over)) { start(); return; }
+    if (e.code === 'KeyP' || e.code === 'Escape') { togglePause(); return; }
+    if (!running || over || paused) return;
+    const k = e.code;
+    if (k === 'ArrowLeft') move(-1);
+    else if (k === 'ArrowRight') move(1);
+    else if (k === 'ArrowUp' || k === 'KeyX') rotate(1);
+    else if (k === 'KeyZ') rotate(-1);
+    else if (k === 'ArrowDown') softDrop();
+    else if (k === 'Space') hardDrop();
+    else return;
+    e.preventDefault();
+  });
+
+  board = newBoard();
+  nextType = 'T';
+  drawNext();
+  draw();
+
+  /* ===================== EL KONTROLÜ ===================== */
+  const video = el('video');
+  const camCanvas = el('overlayCam');
+  const cctx = camCanvas.getContext('2d');
+  const gestureEl = el('gesture');
+  const camBtn = el('camBtn');
+
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const fingerExtended = (lm, tip, pip) => dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.05;
+
+  let prevPinch = false, prevFist = false;
+  let lastRotate = 0, lastFist = 0, lastStep = 0, lastSoft = 0;
+
+  function setStatus(text, ok = true) {
+    gestureEl.textContent = text;
+    gestureEl.style.color = ok ? '#4ade80' : '#fbbf24';
+  }
+
+  function onResults(res) {
+    // kamera önizlemesi + el iskeleti
+    cctx.save();
+    cctx.clearRect(0, 0, camCanvas.width, camCanvas.height);
+    const lms = res.multiHandLandmarks && res.multiHandLandmarks[0];
+    if (lms) {
+      drawConnectors(cctx, lms, HAND_CONNECTIONS, { color: '#5b6cff', lineWidth: 3 });
+      drawLandmarks(cctx, lms, { color: '#ffffff', lineWidth: 1, radius: 3 });
+    }
+    cctx.restore();
+
+    if (!lms) { prevPinch = prevFist = false; setStatus('El görünmüyor', false); return; }
+
+    const now = performance.now();
+    const handSize = dist(lms[0], lms[9]) || 0.1;
+
+    // jest tespiti
+    const idx = fingerExtended(lms, 8, 6);
+    const mid = fingerExtended(lms, 12, 10);
+    const ring = fingerExtended(lms, 16, 14);
+    const pink = fingerExtended(lms, 20, 18);
+    const fist = !idx && !mid && !ring && !pink;
+    const pinch = !fist && dist(lms[4], lms[8]) < handSize * 0.35;
+
+    let label = '✋ Takip ediyor';
+
+    const playing = running && !over && !paused;
+
+    if (playing) {
+      // 1) Yatay konum -> parça sütunu (ayna görüntüsü için x ters çevrilir)
+      const cx = Math.min(1, Math.max(0, (1 - lms[9].x - 0.2) / 0.6));
+      const w = piece.m[0].length;
+      const targetX = Math.round(cx * (COLS - w));
+      if (now - lastStep > 55 && targetX !== piece.x) {
+        move(targetX > piece.x ? 1 : -1);
+        lastStep = now;
+      }
+
+      // 2) Parmak kıstırma -> döndür
+      if (pinch && !prevPinch && now - lastRotate > 350) {
+        rotate(1); lastRotate = now;
+      }
+
+      // 3) Yumruk -> anında bırak
+      if (fist && !prevFist && now - lastFist > 800) {
+        hardDrop(); lastFist = now;
+      }
+
+      // 4) El ekranın altında -> hızlı düşür
+      if (lms[9].y > 0.82 && !fist && now - lastSoft > 90) {
+        softDrop(); lastSoft = now;
+      }
+    }
+
+    if (fist) label = '✊ Yumruk (bırak)';
+    else if (pinch) label = '👌 Kıstırma (döndür)';
+    else if (lms[9].y > 0.82) label = '⬇ Hızlı düşür';
+    setStatus(label);
+
+    prevPinch = pinch;
+    prevFist = fist;
+  }
+
+  camBtn.addEventListener('click', async () => {
+    if (typeof Hands === 'undefined' || typeof Camera === 'undefined') {
+      setStatus('MediaPipe yüklenemedi (internet?)', false);
+      return;
+    }
+    camBtn.disabled = true;
+    setStatus('Kamera başlatılıyor...', false);
+    try {
+      const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+      hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+      hands.onResults(onResults);
+      const camera = new Camera(video, {
+        onFrame: async () => { await hands.send({ image: video }); },
+        width: 640, height: 480
+      });
+      await camera.start();
+      camBtn.textContent = 'Kamera açık';
+      setStatus('Elini kameraya göster');
+    } catch (err) {
+      console.error(err);
+      setStatus('Kamera açılamadı. İzin ver veya localhost kullan.', false);
+      camBtn.disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>
